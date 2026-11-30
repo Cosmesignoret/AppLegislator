@@ -1,6 +1,7 @@
 package com.duoc.app.data.remote.client
 
 import android.content.Context
+import com.duoc.app.BuildConfig
 import com.duoc.app.data.remote.api.AuthApi
 import com.duoc.app.data.remote.api.DocumentApi
 import com.duoc.app.data.remote.api.LegislativeChangeApi
@@ -18,8 +19,13 @@ class RetrofitClient(context: Context) {
     private val sesionManager = SesionManager(context)
     private val tokenInterceptor = TokenInterceptor(sesionManager)
 
+    // En release no se registran cuerpos HTTP (contienen contraseñas y tokens)
     private val logging = HttpLoggingInterceptor().apply {
-        level = HttpLoggingInterceptor.Level.BODY
+        level = if (BuildConfig.DEBUG) {
+            HttpLoggingInterceptor.Level.BODY
+        } else {
+            HttpLoggingInterceptor.Level.NONE
+        }
     }
 
     private val client: OkHttpClient = OkHttpClient.Builder()

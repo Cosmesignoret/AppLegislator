@@ -1,8 +1,20 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+    // Habilita JUnit 5 en src/test y src/androidTest (runner de instrumentación incluido)
+    alias(libs.plugins.android.junit)
 }
+
+// Datos de firma del APK release. El archivo keystore.properties NO se sube a git.
+// Si no existe, el release se firma con la llave debug para poder instalarlo igual.
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) keystorePropsFile.inputStream().use { load(it) }
+}
+val tieneKeystore = keystorePropsFile.exists()
 
 android {
     namespace = "com.duoc.app"
@@ -18,12 +30,28 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (tieneKeystore) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         debug {
             enableUnitTestCoverage = true
         }
         release {
             isMinifyEnabled = false
+            signingConfig = if (tieneKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -34,6 +62,8 @@ android {
 
     buildFeatures {
         compose = true
+        // Necesario para BuildConfig.DEBUG (logging HTTP solo en debug)
+        buildConfig = true
     }
 
     testOptions {
@@ -46,6 +76,8 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "META-INF/LICENSE*"
+            excludes += "META-INF/LICENSE.md"
+            excludes += "META-INF/LICENSE-notice.md"
         }
     }
 }
@@ -78,18 +110,24 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
-    // Pruebas Unitarias (src/test/java) -> Kotest + JUnit 5 + MockK + Coroutines Test
+    // ---------- Pruebas unitarias (src/test) ----------
+    // Kotest (corre sobre JUnit Platform / JUnit 5) + MockK + coroutines-test
     testImplementation(libs.kotest.runner.junit5)
     testImplementation(libs.kotest.assertions.core)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.mockk)
 
-    // Pruebas de UI / Instrumentadas (src/androidTest/java) -> ComposeTestRule + JUnit 5
+    // ---------- Pruebas de UI instrumentadas (src/androidTest) ----------
     androidTestImplementation(platform(libs.androidx.compose.bom))
-    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4) // ComposeTestRule
+    androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
+
+    // JUnit 5 en el dispositivo (requiere emulador/dispositivo Android 8.0 / API 26 o superior)
+    androidTestImplementation(platform(libs.junit.bom))
     androidTestImplementation(libs.junit.jupiter.api)
     androidTestImplementation(libs.android.test.core)
+    androidTestImplementation(libs.android.test.compose) // createComposeExtension()
     androidTestRuntimeOnly(libs.android.test.runner)
 
     debugImplementation(libs.androidx.compose.ui.tooling)

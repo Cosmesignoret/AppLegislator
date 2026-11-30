@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duoc.app.R
+import com.duoc.app.utils.Validaciones
 import kotlinx.coroutines.launch
 
 private val AzulPrincipal = Color(0xFF205C95)
@@ -28,6 +30,15 @@ private val AzulOscuro = Color(0xFF174666)
 private val FondoCeleste = Color(0xFFEDF5FA)
 private val Blanco = Color.White
 private val RojoError = Color(0xFFB3261E)
+
+/** Identificadores para encontrar los campos en los tests de UI (ComposeTestRule). */
+object AuthTestTags {
+    const val LOGIN_CORREO = "login_correo"
+    const val LOGIN_CONTRASENA = "login_contrasena"
+    const val REGISTRO_NOMBRE = "registro_nombre"
+    const val REGISTRO_CORREO = "registro_correo"
+    const val REGISTRO_CONTRASENA = "registro_contrasena"
+}
 
 @Composable
 fun PantallaInicio(
@@ -163,7 +174,9 @@ fun LoginValidadoScreen(
                 errorMensaje = ""
             },
             label = { Text("Correo") },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(AuthTestTags.LOGIN_CORREO),
             singleLine = true,
             enabled = !cargando,
             keyboardOptions = KeyboardOptions(
@@ -190,7 +203,9 @@ fun LoginValidadoScreen(
             },
             label = { Text("Contraseña") },
             visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(AuthTestTags.LOGIN_CONTRASENA),
             singleLine = true,
             enabled = !cargando,
             shape = RoundedCornerShape(12.dp),
@@ -332,7 +347,9 @@ fun RegistroScreen(
                 errorMensaje = ""
             },
             label = { Text("Nombre completo") },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(AuthTestTags.REGISTRO_NOMBRE),
             singleLine = true,
             enabled = !cargando,
             shape = RoundedCornerShape(12.dp),
@@ -355,7 +372,9 @@ fun RegistroScreen(
                 errorMensaje = ""
             },
             label = { Text("Correo electrónico") },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(AuthTestTags.REGISTRO_CORREO),
             singleLine = true,
             enabled = !cargando,
             keyboardOptions = KeyboardOptions(
@@ -381,7 +400,9 @@ fun RegistroScreen(
                 errorMensaje = ""
             },
             label = { Text("Contraseña") },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(AuthTestTags.REGISTRO_CONTRASENA),
             singleLine = true,
             enabled = !cargando,
             visualTransformation = PasswordVisualTransformation(),
@@ -416,11 +437,11 @@ fun RegistroScreen(
                     errorMensaje = "Todos los campos son obligatorios"
                     return@Button
                 }
-                if (!android.util.Patterns.EMAIL_ADDRESS.matcher(correo.trim()).matches()) {
+                if (!Validaciones.correoValido(correo)) {
                     errorMensaje = "Ingresa un correo electrónico válido"
                     return@Button
                 }
-                if (contrasena.length < 6) {
+                if (!Validaciones.contrasenaValida(contrasena)) {
                     errorMensaje = "La contraseña debe tener al menos 6 caracteres"
                     return@Button
                 }

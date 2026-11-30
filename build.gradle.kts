@@ -2,4 +2,7 @@
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.kotlin.compose) apply false
+    alias(libs.plugins.ksp) apply false
+    // Ejecuta JUnit 5 (Jupiter) en tests unitarios e instrumentados de Android
+    alias(libs.plugins.android.junit) apply false
 }

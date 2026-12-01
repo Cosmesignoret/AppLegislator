@@ -2,22 +2,22 @@ package com.duoc.app.viewmodel
 
 import com.duoc.app.data.model.LegalDocument
 import com.duoc.app.data.repository.DocumentRepository
+import com.duoc.app.errorHttp
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.booleans.shouldBeFalse
+import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
-import io.mockk.Runs
+import io.kotest.matchers.string.shouldContain
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.every
-import io.mockk.just
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -25,12 +25,11 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import java.io.IOException
-import kotlinx.coroutines.test.currentTime
 
 /**
  * kotlinx-coroutines-test:
  *  - Dispatchers.setMain(...) reemplaza el hilo principal de Android (viewModelScope)
- *  - runTest usa un reloj virtual: delay(5_000) no espera 5 segundos reales
+ *  - runTest usa un reloj virtual: delay(3_000) no espera 3 segundos reales
  *  - advanceUntilIdle / advanceTimeBy controlan cuándo avanzan las corrutinas
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -44,34 +43,27 @@ class DocumentListViewModelSpec : FunSpec({
     beforeEach { Dispatchers.setMain(StandardTestDispatcher()) }
     afterEach { Dispatchers.resetMain() }
 
-    fun repositorioCon(documentos: MutableStateFlow<List<LegalDocument>>): DocumentRepository =
-        mockk<DocumentRepository>().also {
-            every { it.getDocuments() } returns documentos
-            coEvery { it.refresh() } just Runs
-        }
-
-    test("al iniciar pide refrescar desde el servidor y expone los documentos") {
+    test("al abrir la pantalla consulta GET /documents y muestra la respuesta") {
         runTest {
-            val repo = repositorioCon(MutableStateFlow(todos))
-            val viewModel = DocumentListViewModel(repo)
-            // stateIn(WhileSubscribed) necesita un suscriptor para empezar a emitir
-            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                viewModel.documents.collect {}
-            }
+            val repo = mockk<DocumentRepository>()
+            coEvery { repo.getDocuments() } returns todos
 
+            val viewModel = DocumentListViewModel(repo)
             advanceUntilIdle()
 
             viewModel.documents.value shouldContainExactly todos
-            coVerify(exactly = 1) { repo.refresh() }
+            viewModel.cargando.value.shouldBeFalse()
+            viewModel.error.value.shouldBeNull()
+            coVerify(exactly = 1) { repo.getDocuments() }
         }
     }
 
-    test("filtra por título, categoría o contenido sin importar mayúsculas") {
+    test("filtra lo que respondió el servidor por título, categoría o contenido") {
         runTest {
-            val viewModel = DocumentListViewModel(repositorioCon(MutableStateFlow(todos)))
-            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                viewModel.documents.collect {}
-            }
+            val repo = mockk<DocumentRepository>()
+            coEvery { repo.getDocuments() } returns todos
+            val viewModel = DocumentListViewModel(repo)
+            advanceUntilIdle()
 
             viewModel.updateQuery("PENAL")
             advanceUntilIdle()
@@ -87,46 +79,73 @@ class DocumentListViewModelSpec : FunSpec({
         }
     }
 
-    test("si el refresh falla (sin internet) no se cae y muestra la caché") {
+    test("sin conexión: no muestra documentos y avisa el error") {
         runTest {
-            val repo = repositorioCon(MutableStateFlow(listOf(constitucion)))
-            coEvery { repo.refresh() } throws IOException("Sin conexión")
-            val viewModel = DocumentListViewModel(repo)
-            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                viewModel.documents.collect {}
-            }
+            val repo = mockk<DocumentRepository>()
+            coEvery { repo.getDocuments() } throws IOException("Sin conexión")
 
+            val viewModel = DocumentListViewModel(repo)
             advanceUntilIdle()
 
-            viewModel.documents.value shouldContainExactly listOf(constitucion)
+            viewModel.documents.value.shouldBeEmpty()
+            viewModel.error.value shouldBe
+                "No se pudo conectar con el servidor. Revisa tu conexión a internet."
         }
     }
 
-    test("simula un servidor lento con tiempo virtual") {
+    test("error 500 del servidor se muestra con su código") {
         runTest {
-            val cache = MutableStateFlow(listOf(constitucion))
-            val repo = repositorioCon(cache)
-            // El "servidor" tarda 5 segundos en responder y luego actualiza Room
-            coEvery { repo.refresh() } coAnswers {
-                delay(5_000)
-                cache.value = todos
-            }
+            val repo = mockk<DocumentRepository>()
+            coEvery { repo.getDocuments() } throws errorHttp(500)
+
             val viewModel = DocumentListViewModel(repo)
-            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-                viewModel.documents.collect {}
+            advanceUntilIdle()
+
+            viewModel.error.value!! shouldContain "500"
+        }
+    }
+
+    test("Reintentar vuelve a consultar y limpia el error cuando el servidor responde") {
+        runTest {
+            val repo = mockk<DocumentRepository>()
+            var intentos = 0
+            coEvery { repo.getDocuments() } coAnswers {
+                intentos++
+                if (intentos == 1) throw IOException("Sin conexión") else todos
             }
 
-            runCurrent()
-            viewModel.documents.value shouldContainExactly listOf(constitucion)
+            val viewModel = DocumentListViewModel(repo)
+            advanceUntilIdle()
+            viewModel.documents.value.shouldBeEmpty()
 
-            advanceTimeBy(4_999)
-            runCurrent()
-            viewModel.documents.value shouldContainExactly listOf(constitucion)
+            viewModel.cargar()
+            advanceUntilIdle()
 
-            advanceTimeBy(2)
-            runCurrent()
+            viewModel.error.value.shouldBeNull()
             viewModel.documents.value shouldContainExactly todos
-            currentTime shouldBe 5_001L
+            coVerify(exactly = 2) { repo.getDocuments() }
+        }
+    }
+
+    test("mientras el servidor responde se muestra 'cargando' (servidor lento simulado)") {
+        runTest {
+            val repo = mockk<DocumentRepository>()
+            coEvery { repo.getDocuments() } coAnswers {
+                delay(3_000) // el servidor tarda 3 segundos (tiempo virtual)
+                todos
+            }
+
+            val viewModel = DocumentListViewModel(repo)
+            runCurrent()
+            viewModel.cargando.value.shouldBeTrue()
+            viewModel.documents.value.shouldBeEmpty()
+
+            advanceTimeBy(3_001)
+            runCurrent()
+
+            viewModel.cargando.value.shouldBeFalse()
+            viewModel.documents.value shouldContainExactly todos
+            currentTime shouldBe 3_001L
         }
     }
 })

@@ -6,17 +6,17 @@ import com.duoc.app.data.repository.UserPreferences
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.floats.plusOrMinus
 import io.kotest.matchers.shouldBe
+import com.duoc.app.errorHttp
+import io.kotest.matchers.nulls.shouldBeNull
 import io.mockk.Runs
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -81,18 +81,32 @@ class ReaderViewModelSpec : DescribeSpec({
             verify(exactly = 1) { prefs.saveLastDocument("doc-7") }
         }
 
-        it("expone el documento que entrega el repositorio") {
+        it("carga el documento desde GET /documents/{id}") {
             runTest {
                 val documento = LegalDocument("7", "Código del Trabajo", "Laboral", "Del contrato individual")
                 val repo = mockk<DocumentRepository>()
-                every { repo.getDocument("7") } returns flowOf(documento)
+                coEvery { repo.getDocument("7") } returns documento
                 val viewModel = ReaderViewModel(repo, preferenciasCon(1f))
 
-                val estado = viewModel.getDocument("7")
-                backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { estado.collect {} }
+                viewModel.cargarDocumento("7")
                 advanceUntilIdle()
 
-                estado.value shouldBe documento
+                viewModel.documento.value shouldBe documento
+                viewModel.error.value.shouldBeNull()
+            }
+        }
+
+        it("si el documento no existe en el servidor (404) muestra el error") {
+            runTest {
+                val repo = mockk<DocumentRepository>()
+                coEvery { repo.getDocument(any()) } throws errorHttp(404)
+                val viewModel = ReaderViewModel(repo, preferenciasCon(1f))
+
+                viewModel.cargarDocumento("999")
+                advanceUntilIdle()
+
+                viewModel.documento.value.shouldBeNull()
+                viewModel.error.value shouldBe "El servidor no encontró la información solicitada."
             }
         }
     }

@@ -1,170 +1,107 @@
 package com.duoc.app.data.repository
 
-import com.duoc.app.data.model.NoteDao
-import com.duoc.app.data.model.NoteEntity
+import com.duoc.app.data.model.Note
 import com.duoc.app.data.remote.api.NoteApi
+import com.duoc.app.data.remote.dto.CreateNoteRequest
 import com.duoc.app.data.remote.dto.NoteDto
+import com.duoc.app.errorHttp
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.shouldBe
 import io.mockk.Runs
 import io.mockk.coEvery
 import io.mockk.coVerify
-import io.mockk.coVerifyOrder
-import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
+import retrofit2.HttpException
 import java.io.IOException
 
 /**
- * Sincronización offline-first de notas: Room (NoteDao) y la API en AWS (NoteApi)
- * se simulan con MockK, así se prueba qué pasa con y sin conexión.
+ * NoteRepository solo habla con el servidor. La API (Retrofit) se reemplaza con MockK
+ * para comprobar qué petición se envía y que los errores del servidor NO se esconden.
  */
 class NoteRepositorySpec : DescribeSpec({
-
-    fun nota(
-        id: Int = 0,
-        remoteId: String? = null,
-        isSynced: Boolean = false,
-        titulo: String = "Art. 19 N°3"
-    ) = NoteEntity(
-        id = id,
-        remoteId = remoteId,
-        isSynced = isSynced,
-        title = titulo,
-        content = "Igual protección de la ley",
-        legalReference = "Constitución",
-        dateText = "30/11/2026"
-    )
 
     fun dto(id: String, titulo: String = "Nota $id") = NoteDto(
         id = id,
         title = titulo,
-        content = "contenido",
-        legalReference = "ref",
+        content = "Igual protección de la ley",
+        legalReference = "Art. 19 N°2",
         dateText = "30/11/2026"
     )
 
-    /** DAO falso con comportamiento por defecto razonable. */
-    fun daoFalso(): NoteDao = mockk<NoteDao>(relaxed = true).also {
-        every { it.getAllNotes() } returns flowOf(emptyList())
+    describe("getNotes") {
+        it("devuelve exactamente lo que responde GET /notes") {
+            val api = mockk<NoteApi>()
+            coEvery { api.getNotes() } returns listOf(dto("1"), dto("2"))
+
+            NoteRepository(api).getNotes() shouldContainExactly listOf(
+                Note("1", "Nota 1", "Igual protección de la ley", "Art. 19 N°2", "30/11/2026"),
+                Note("2", "Nota 2", "Igual protección de la ley", "Art. 19 N°2", "30/11/2026")
+            )
+        }
+
+        it("si el servidor no responde, lanza el error (no hay datos locales de respaldo)") {
+            val api = mockk<NoteApi>()
+            coEvery { api.getNotes() } throws IOException("Sin conexión")
+
+            shouldThrow<IOException> { NoteRepository(api).getNotes() }
+        }
     }
 
-    describe("insert") {
-
-        it("guarda local y marca como sincronizada cuando el servidor responde") {
-            val dao = daoFalso()
+    describe("create") {
+        it("envía POST /notes y usa el id que asigna el servidor") {
             val api = mockk<NoteApi>()
-            coEvery { dao.insertNote(any()) } returns 7L
-            coEvery { api.createNote(any()) } returns dto("r-1")
+            coEvery { api.createNote(any()) } returns dto("srv-42", "Mi nota")
 
-            NoteRepository(dao, api).insert(nota())
+            val creada = NoteRepository(api).create(
+                title = "Mi nota",
+                content = "Igual protección de la ley",
+                legalReference = "Art. 19 N°2",
+                dateText = "30/11/2026",
+                imageBase64 = null
+            )
 
-            coVerifyOrder {
-                dao.insertNote(match { !it.isSynced })
-                api.createNote(any())
-                dao.updateNote(match { it.id == 7 && it.remoteId == "r-1" && it.isSynced })
+            creada.id shouldBe "srv-42"
+            coVerify(exactly = 1) {
+                api.createNote(
+                    CreateNoteRequest(
+                        title = "Mi nota",
+                        content = "Igual protección de la ley",
+                        legalReference = "Art. 19 N°2",
+                        dateText = "30/11/2026",
+                        imageBase64 = null
+                    )
+                )
             }
         }
 
-        it("sin conexión la nota queda local con isSynced = false") {
-            val dao = daoFalso()
+        it("si el servidor rechaza la nota, la creación falla") {
             val api = mockk<NoteApi>()
-            coEvery { dao.insertNote(any()) } returns 8L
-            coEvery { api.createNote(any()) } throws IOException("Sin conexión")
+            coEvery { api.createNote(any()) } throws errorHttp(500)
 
-            NoteRepository(dao, api).insert(nota())
-
-            coVerify(exactly = 1) { dao.insertNote(match { !it.isSynced }) }
-            coVerify(exactly = 0) { dao.updateNote(any()) }
+            shouldThrow<HttpException> {
+                NoteRepository(api).create("t", "c", "r", "d", null)
+            }
         }
     }
 
     describe("delete") {
-
-        it("borra en Room y luego en el servidor si la nota tiene remoteId") {
-            val dao = daoFalso()
+        it("envía DELETE /notes/{id} con el id del servidor") {
             val api = mockk<NoteApi>()
             coEvery { api.deleteNote(any()) } just Runs
-            val notaRemota = nota(id = 3, remoteId = "r-9", isSynced = true)
 
-            NoteRepository(dao, api).delete(notaRemota)
+            NoteRepository(api).delete("srv-42")
 
-            coVerifyOrder {
-                dao.deleteNote(notaRemota)
-                api.deleteNote("r-9")
-            }
+            coVerify(exactly = 1) { api.deleteNote("srv-42") }
         }
 
-        it("no llama al servidor si la nota nunca se sincronizó") {
-            val dao = daoFalso()
-            val api = mockk<NoteApi>(relaxed = true)
-
-            NoteRepository(dao, api).delete(nota(id = 4))
-
-            coVerify(exactly = 1) { dao.deleteNote(any()) }
-            coVerify(exactly = 0) { api.deleteNote(any()) }
-        }
-
-        it("si el servidor falla, la nota igual queda borrada localmente") {
-            val dao = daoFalso()
+        it("si el servidor no borra, el error llega al ViewModel") {
             val api = mockk<NoteApi>()
-            coEvery { api.deleteNote(any()) } throws IOException("Timeout")
+            coEvery { api.deleteNote(any()) } throws errorHttp(404)
 
-            NoteRepository(dao, api).delete(nota(id = 5, remoteId = "r-5", isSynced = true))
-
-            coVerify(exactly = 1) { dao.deleteNote(any()) }
-        }
-    }
-
-    describe("syncWithServer") {
-
-        it("sube las notas pendientes y reemplaza la caché con lo del servidor") {
-            val dao = daoFalso()
-            val api = mockk<NoteApi>()
-            coEvery { dao.getUnsyncedNotes() } returns listOf(nota(id = 1, titulo = "Pendiente"))
-            coEvery { api.createNote(any()) } returns dto("r-1", "Pendiente")
-            coEvery { api.getNotes() } returns listOf(dto("r-1", "Pendiente"), dto("r-2", "Otra"))
-
-            NoteRepository(dao, api).syncWithServer()
-
-            coVerifyOrder {
-                api.createNote(match { it.title == "Pendiente" })
-                dao.updateNote(match { it.id == 1 && it.remoteId == "r-1" && it.isSynced })
-                api.getNotes()
-                dao.deleteAllSynced()
-            }
-            coVerify(exactly = 1) { dao.insertNote(match { it.remoteId == "r-1" && it.isSynced }) }
-            coVerify(exactly = 1) { dao.insertNote(match { it.remoteId == "r-2" && it.isSynced }) }
-        }
-
-        it("sin conexión no borra la caché local") {
-            val dao = daoFalso()
-            val api = mockk<NoteApi>()
-            coEvery { dao.getUnsyncedNotes() } returns emptyList()
-            coEvery { api.getNotes() } throws IOException("Sin conexión")
-
-            NoteRepository(dao, api).syncWithServer()
-
-            coVerify(exactly = 0) { dao.deleteAllSynced() }
-        }
-    }
-
-    describe("allNotes") {
-
-        it("sincroniza al empezar a observar y emite lo que hay en Room") {
-            val dao = mockk<NoteDao>(relaxed = true)
-            val api = mockk<NoteApi>()
-            val enCache = listOf(nota(id = 1, remoteId = "r-1", isSynced = true))
-            every { dao.getAllNotes() } returns flowOf(enCache)
-            coEvery { dao.getUnsyncedNotes() } returns emptyList()
-            coEvery { api.getNotes() } returns emptyList()
-
-            val emitidas = NoteRepository(dao, api).allNotes.first()
-
-            emitidas shouldContainExactly enCache
-            coVerify(exactly = 1) { api.getNotes() }
+            shouldThrow<HttpException> { NoteRepository(api).delete("no-existe") }
         }
     }
 })
